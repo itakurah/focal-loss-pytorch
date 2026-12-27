@@ -33,6 +33,30 @@ class TestFocalLoss(unittest.TestCase):
         self.assertTrue(loss.item() >= 0)
         self.assertTrue(loss.dim() == 0)  # Scalar output
 
+    def test_multi_class_focal_loss_extreme_logits(self):
+        for dtype in (torch.float32, torch.float16):
+            for gamma in (0.5, 2):
+                with self.subTest(dtype=dtype, gamma=gamma):
+                    criterion = FocalLoss(gamma=gamma, alpha=[1., 0.5, 2.], reduction='none',
+                                          task_type='multi-class', num_classes=3)
+                    inputs = torch.tensor([[40000., 0., -40000.]] * 2, dtype=dtype, requires_grad=True)
+                    targets = torch.tensor([0, 2])
+
+                    loss = criterion(inputs, targets)
+                    loss.sum().backward()
+
+                    # The first example is saturated. The second has a weighted logit gap.
+                    torch.testing.assert_close(loss, torch.tensor([0., 160000.]))
+                    expected = torch.tensor([[0., 0., 0.], [2., 0., -2.]], dtype=dtype)
+                    torch.testing.assert_close(inputs.grad, expected)
+
+    def test_multi_class_zero_gamma_matches_cross_entropy(self):
+        inputs = torch.tensor([[2., -1., 0.], [-2., 1., 3.]], dtype=torch.float64)
+        targets = torch.tensor([1, 2])
+        criterion = FocalLoss(gamma=0, task_type='multi-class', num_classes=3)
+        expected = torch.nn.functional.cross_entropy(inputs, targets)
+        torch.testing.assert_close(criterion(inputs, targets), expected)
+
     def test_multi_label_focal_loss(self):
         """ Test the FocalLoss with multi-label classification. """
         num_classes = 5
