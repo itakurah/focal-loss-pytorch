@@ -79,30 +79,20 @@ class FocalLoss(nn.Module):
 
     def multi_class_focal_loss(self, inputs, targets):
         """ Focal loss for multi-class classification. """
+        # Compute the target log probability directly, before softmax can underflow.
+        if inputs.dtype in (torch.float16, torch.bfloat16):
+            inputs = inputs.float()
+        log_probs = F.log_softmax(inputs, dim=1)
+        targets_one_hot = F.one_hot(targets, num_classes=self.num_classes)
+        log_p_t = log_probs.masked_fill(targets_one_hot == 0, 0).sum(dim=1)
+
+        # Keep the power's derivative finite at p_t = 1 for fractional gamma.
+        one_minus_p_t = (-torch.expm1(log_p_t)).clamp_min(torch.finfo(log_p_t.dtype).tiny)
+        loss = -log_p_t * one_minus_p_t.pow(self.gamma)
+
         if self.alpha is not None:
-            alpha = self.alpha.to(inputs.device)
-
-        # Convert logits to probabilities with softmax
-        probs = F.softmax(inputs, dim=1)
-
-        # One-hot encode the targets
-        targets_one_hot = F.one_hot(targets, num_classes=self.num_classes).float()
-
-        # Compute cross-entropy for each class
-        ce_loss = -targets_one_hot * torch.log(probs)
-
-        # Compute focal weight
-        p_t = torch.sum(probs * targets_one_hot, dim=1)  # p_t for each sample
-        focal_weight = (1 - p_t) ** self.gamma
-
-        # Apply alpha if provided (per-class weighting)
-        if self.alpha is not None:
-            alpha_t = alpha.gather(0, targets)
-            ce_loss = alpha_t.unsqueeze(1) * ce_loss
-
-        # Apply focal loss weight
-        loss = focal_weight.unsqueeze(1) * ce_loss
-        loss = loss.sum(dim=1)
+            alpha_t = self.alpha.to(inputs.device).gather(0, targets)
+            loss = alpha_t * loss
 
         if self.reduction == 'mean':
             return loss.mean()
